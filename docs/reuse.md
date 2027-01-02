@@ -371,6 +371,11 @@ queue behind each other, but sharing requires a full fingerprint match.
 The operating system releases locks on process exit. Leave the directories
 in place while any request is running.
 
+The [terminal display](cli.md#terminal-progress) counts both `reused` and
+`joined` as hits while actions are running. It separates them in the summary.
+An action's elapsed time runs from launch until the scheduler collects its
+result. Total elapsed time includes planning, waiting and cleanup.
+
 ### Subscriber recovery
 
 Each [tracked verification](cli.md#control-a-verification) holds its own

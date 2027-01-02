@@ -2,7 +2,7 @@
 namespace sangulum_build.help
 
 /// The version of both programs. README.md and CHANGELOG.md name the same one.
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.3.1"
 
 pub struct Command {
     pub name: str,
@@ -85,48 +85,45 @@ pub fn unknown_command(program: str, name: str) -> str {
     "unknown command `$name`, did you mean ${std.text.join(calls, " or ")}?"
 }
 
-/// Bold headings for people. A pipe, a dumb terminal and `NO_COLOR` with any value get plain text.
-pub fn is_styled() -> bool needs { std.sys.Env, std.sys.Stdio } {
-    std.sys.Stdio.is_tty(1) && (std.sys.Env.var("NO_COLOR") ?? "").is_empty() && (std.sys.Env.var("TERM") ?? "dumb") != "dumb"
-}
-
 /// All commands of `program` on one screen.
-pub fn overview(program: Program, styled: bool) -> str {
-    let text = heading(program.title, styled)
-    text.push("${program.purpose}\n\n${heading("Usage", styled)}  ${program.name} ${program.usage}\n")
+pub fn overview(program: Program) -> str needs { std.sys.Env, std.sys.Stdio } {
+    let colors = sangulum_build.terminal.palette(1)
+    let text = heading(program.title, colors)
+    text.push("${program.purpose}\n\n${heading("Usage", colors)}  ${program.name} ${program.usage}\n")
     let width: u64 = 0
     for (_, group) in program.groups {
         for command in group { if command.name.len() > width { width = command.name.len() } }
     }
     for (title, group) in program.groups {
         let rows = group.map { command => ("${command.name}${" ".repeat(width - command.name.len())}", command.summary.clone()) }
-        text.push("\n${heading(title, styled)}${columns(rows, styled)}")
+        text.push("\n${heading(title, colors)}${columns(rows, colors)}")
     }
-    text.push("\n${heading("Options", styled)}${columns(program.options, styled)}\n${program.notes}\n")
+    text.push("\n${heading("Options", colors)}${columns(program.options, colors)}\n${program.notes}\n")
     text
 }
 
 /// The page of one command.
-pub fn explain(program: Program, command: Command, styled: bool) -> str {
+pub fn explain(program: Program, command: Command) -> str needs { std.sys.Env, std.sys.Stdio } {
+    let colors = sangulum_build.terminal.palette(1)
     let name = "${program.name} ${command.name}"
     let usage = if command.usage.is_empty() { "" } else { " ${command.usage}" }
-    let text = "${heading(name, styled)}${command.summary}.\n\n${heading("Usage", styled)}  $name$usage\n"
-    if !command.options.is_empty() { text.push("\n${heading("Options", styled)}${columns(command.options, styled)}") }
+    let text = "${heading(name, colors)}${command.summary}.\n\n${heading("Usage", colors)}  $name$usage\n"
+    if !command.options.is_empty() { text.push("\n${heading("Options", colors)}${columns(command.options, colors)}") }
     if !command.notes.is_empty() { text.push("\n${command.notes}\n") }
-    if !command.example.is_empty() { text.push("\n${heading("Example", styled)}  ${command.example}\n") }
+    if !command.example.is_empty() { text.push("\n${heading("Example", colors)}  ${command.example}\n") }
     text
 }
 
-priv fn heading(text: str, styled: bool) -> str { if styled { "\u{1b}[1m$text\u{1b}[0m\n" } else { "$text\n" } }
+priv fn heading(text: str, colors: sangulum_build.terminal.Palette) -> str { "${colors.red}$text${colors.reset}\n" }
 
 /// Two columns, of which the second starts at the same place in every row.
-priv fn columns(rows: Vec<(str, str)>, styled: bool) -> str {
+priv fn columns(rows: Vec<(str, str)>, colors: sangulum_build.terminal.Palette) -> str {
     let width: u64 = 0
     for (left, _) in rows { if left.len() > width { width = left.len() } }
     let text = ""
     for (left, right) in rows {
         let gap = " ".repeat(width - left.len() + 3)
-        text.push(if styled { "  \u{1b}[36m$left\u{1b}[0m$gap$right\n" } else { "  $left$gap$right\n" })
+        text.push("  ${colors.sand}$left${colors.reset}$gap${colors.muted}$right${colors.reset}\n")
     }
     text
 }

@@ -97,6 +97,8 @@ commands across projects. Set them in the caller's environment. They leave
 the target declarations, dependencies and plan unchanged.
 An [agent subscription](cli.md#control-a-verification) belongs to one
 verification request. It never appears in a target or its command.
+[Terminal progress](cli.md#terminal-progress) counts each planned build
+and test action once. One test action can run many individual tests.
 
 In the Blood example, `compiler` depends on `parser` and `parser` on `core`,
 so `compiler` reads these files:

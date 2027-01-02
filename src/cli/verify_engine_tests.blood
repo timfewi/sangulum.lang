@@ -53,6 +53,35 @@ test "agent control is scoped to the subscriber and project and terminal states 
     }
 }
 
+test "interactive verify preserves the plain report and keeps progress out of agent and JSON responses" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
+        let env = sangulum_build.verify.environment(project)?.set("TERM", "xterm")?.set("COLUMNS", "80")?
+            .unset_all(["NO_COLOR", "CI", "SANGULUM_BUILD_PROGRESS"])
+        let plain = request(project, ["verify", "core"])?
+        provide { Refusing, std.sys.Env.Overlay(env), std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            assert execute(to_bytes(["verify", "core", "--project", project.dir.clone()])) == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == plain.stdout
+            let live = std.sys.Stdio.Capture.stderr_text()?
+            assert live.contains("◆ sangulum") && live.contains("2/2  Verified") && live.contains("2 tests passed")
+            std.sys.Stdio.Capture.clear_stderr()
+            std.sys.Stdio.Capture.clear_stdout()
+            assert execute(to_bytes(["verify", "core", "--project", project.dir.clone(), "--json"])) == 0
+            assert std.sys.Stdio.Capture.stderr_text()? == "" && !std.sys.Stdio.Capture.stdout_text()?.contains("\u{1b}")
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.feed_text(r#"{"schema_version":1,"changed":["src/formatter.blood"]}"#)
+            assert execute(to_bytes(["agent", "verify", "--json", "--project", project.dir.clone()])) == 0
+            assert std.sys.Stdio.Capture.stderr_text()? == "" && !std.sys.Stdio.Capture.stdout_text()?.contains("\u{1b}")
+            assert execute(to_bytes(["verify", "parser", "--project", project.dir.clone()])) == 1
+            let failed = std.sys.Stdio.Capture.stderr_text()?
+            assert failed.contains("bad: assert failed\n") && failed.contains("Failed") && !failed.contains("Verified")
+        }
+    }
+}
+
 test "verify answers with every planned action, its result and the artifacts" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?

@@ -1,0 +1,34 @@
+namespace sangulum_build.terminal
+
+pub struct Palette {
+    pub red: str = "",
+    pub rose: str = "",
+    pub sand: str = "",
+    pub muted: str = "",
+    pub rule: str = "",
+    pub reset: str = "",
+}
+
+/// Blood's red and warm grays, with a separate color for shared work.
+pub fn palette(fd: i32) -> Palette needs { std.sys.Env, std.sys.Stdio } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    if !std.sys.Stdio.is_tty(fd) || term is "" | "dumb" || !(std.sys.Env.var("NO_COLOR") ?? "").is_empty() {
+        return Palette {}
+    }
+    if (std.sys.Env.var("COLORTERM") ?? "") is "truecolor" | "24bit" || term.ends_with("-direct") {
+        return Palette {
+            red: "\u{1b}[1;38;2;255;40;68m", rose: "\u{1b}[1;38;2;255;138;152m", sand: "\u{1b}[1;38;2;237;220;194m",
+            muted: "\u{1b}[38;2;153;148;140m", rule: "\u{1b}[38;2;91;87;81m", reset: "\u{1b}[0m",
+        }
+    }
+    if term.contains("256color") {
+        return Palette {
+            red: "\u{1b}[1;38;5;197m", rose: "\u{1b}[1;38;5;210m", sand: "\u{1b}[1;38;5;223m",
+            muted: "\u{1b}[38;5;246m", rule: "\u{1b}[38;5;240m", reset: "\u{1b}[0m",
+        }
+    }
+    Palette {
+        red: "\u{1b}[1;31m", rose: "\u{1b}[91m", sand: "\u{1b}[1m",
+        muted: "\u{1b}[90m", rule: "\u{1b}[90m", reset: "\u{1b}[0m",
+    }
+}
