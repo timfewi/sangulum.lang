@@ -16,6 +16,43 @@ test "agent verification keeps fresh counts and drops artifacts on failure" {
     }
 }
 
+test "agent control is scoped to the subscriber and project and terminal states cannot be overwritten" {
+    provide { sangulum_build.workspace.Machine } {
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let project = sangulum_build.verify.create_project(temp, [("parser", "failing")])?
+        let key = std.text.repeat("a7", 32)
+        let control = "{\"schema_version\":1,\"subscription\":\"$key\"}"
+        let change = "{\"schema_version\":1,\"changed\":[\"src/formatter.blood\"],\"subscription\":\"$key\"}"
+        let status = ["agent", "status", "--json"].to_vec()
+        let cancel = ["agent", "cancel", "--json"].to_vec()
+        let verify = ["agent", "verify", "--json"].to_vec()
+        let unknown = request(project, status, control)?
+        assert unknown.status == 1 && unknown.stdout.contains("\"unknown_job\"") && !std.sys.Fs.exists(project.home)?
+        let answer = request(project, verify, change)?
+        assert answer.status == 0 && !answer.stdout.contains(key) && !answer.stderr.contains(key)
+        let .Some(id) = std.json.Value.parse(answer.stdout)?.get("job_id")?.as_str() else { assert false; return }
+        assert id.len() == 64 && id != key
+        let done = request(project, status, control)?
+        assert done.status == 0 && done.stdout.contains("\"job_id\":\"$id\",\"state\":\"succeeded\"")
+        assert !done.stdout.contains(key) && !done.stdout.contains("actions")
+        assert request(project, cancel, control)?.stdout == done.stdout.replace("\"status\"", "\"cancel\"")
+        assert request(project, cancel, control.replace(key, id))? == unknown
+        let other = project.clone()
+        other.dir = "${project.dir}/src"
+        assert request(other, status, control)? == unknown
+        let before = std.sys.Fs.read_text(project.log)?
+        let duplicate = request(project, verify, change)?
+        assert duplicate.status == 1 && duplicate.stdout.contains("\"subscription_used\"")
+        assert std.sys.Fs.read_text(project.log)? == before
+        let second = std.text.repeat("b2", 32)
+        let failed = request(project, verify, change.replace(key, second).replace("formatter", "parser"))?
+        assert failed.status == 1 && failed.stdout.contains("\"check_failed\"")
+        assert request(project, status, control.replace(key, second))?.stdout.contains("\"state\":\"failed\"")
+        assert request(project, status, control)? == done
+    }
+}
+
 test "verify answers with every planned action, its result and the artifacts" {
     provide { sangulum_build.workspace.Machine } {
         let temp = std.test.TempDir.with_prefix("sangulum-build")?

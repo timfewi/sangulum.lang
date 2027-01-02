@@ -2,7 +2,7 @@
 namespace sangulum_build.help
 
 /// The version of both programs. README.md and CHANGELOG.md name the same one.
-pub const VERSION: str = "0.2.5"
+pub const VERSION: str = "0.3.0"
 
 pub struct Command {
     pub name: str,

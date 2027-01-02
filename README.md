@@ -27,7 +27,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.2.5 is still in development and has not reached alpha.**
+> **0.3.0 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -122,6 +122,11 @@ Try the two modes on the same checkout. Only the second runs commands.
 sangulum agent plan --project fixtures/diamond --json < examples/agent-request.json
 sangulum agent verify --project fixtures/diamond --json < examples/agent-request.json
 ```
+
+For long builds the caller can add a private `subscription` to the verification
+request. Use [`agent status` or `agent cancel`](docs/cli.md#control-a-verification)
+with that subscription to check or stop just that caller's job. Other agents
+sharing the same build can still finish and run their own tests.
 
 ### Try an incremental build
 

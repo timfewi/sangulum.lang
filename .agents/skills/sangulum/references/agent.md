@@ -21,7 +21,11 @@ sangulum agent plan --project fixtures/diamond --json < examples/agent-request.j
 Supply one UTF-8 object on stdin, at most 1 MiB. Both modes require
 `--json`. Determine the complete change independently. Include both names
 of a rename. `changed` must be a nonempty array of project-relative paths.
-The only optional fields are `max_bytes` and `manifest_id`.
+For planning the optional fields are `max_bytes` and `manifest_id`.
+For verification the trusted caller may also add a fresh private
+[`subscription`](../../../../docs/cli.md#control-a-verification) to query
+or cancel its own job. Keep it out of handoffs, command arguments and logs.
+Only the successful verification report supplies execution evidence.
 
 Read the response in this order.
 

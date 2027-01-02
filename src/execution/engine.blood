@@ -60,6 +60,7 @@ pub linear struct Client {
     /// The environment of this process as `KEY=VALUE`, without `SANGULUM_HOME`.
     priv env: Vec<str>,
     priv signals: std.sys.SignalWatcher,
+    priv subscription: str,
 }
 
 /// A base or a branch as the Engine described it when it was made. Its workspace is a directory of its
@@ -117,7 +118,7 @@ pub fn capabilities() -> Engine needs { std.sys.Env, std.sys.Fs, std.sys.Process
 }
 
 /// Finds the Engine and starts to watch for signals.
-pub fn connect() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem } {
+pub fn connect(subscription: str = "") -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem } {
     let path = executable()?
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
@@ -126,7 +127,7 @@ pub fn connect() -> Client needs { std.sys.Env, std.sys.Fs, std.sys.Signals } fa
     let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch {
         std.sys.IoError { kind, .. } => fail unavailable("cannot watch for signals: ${std.text.show(kind)}"),
     }
-    Client { path, env, signals }
+    Client { path, env, signals, subscription: subscription.clone() }
 }
 
 /// Ends the watch. Fails if a signal arrived that did not stop an operation.
@@ -186,7 +187,7 @@ pub fn Execution.stop(move exec: Execution) needs { std.sys.Process } {
 }
 
 pub fn Client.start_exec(client: Client, branch: Tree, command: Vec<str>, is_held: () -> bool) -> Execution
-    needs { std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
     if !is_held() { fail replaced(branch.home) }
     let args: Vec<str> = [branch.label.name.clone(), "--"]
     args.append_cloned(command)
@@ -223,7 +224,7 @@ pub fn Client.poll_exec(client: Client, branch: Tree, mut exec: Execution, timeo
 /// Removes the inactive `branch` with its workspace and logs. The Engine only promises to name the branch.
 /// What else it says must be about the same one.
 pub fn Client.drop(client: Client, branch: Tree, is_held: () -> bool)
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
     let Reply { answer, .. } = client.request(branch.home, "drop", [branch.label.name.clone()], is_held)?
     expect(answer, "name", branch.label.name)?
     expect(answer, "id", branch.id)?
@@ -240,7 +241,7 @@ pub fn Client.drop(client: Client, branch: Tree, is_held: () -> bool)
 /// Removes everything from the state `home`. Whatever can pass is tried again from the start for a limited
 /// time: a removal that was cut off may have done its work, and only a new list tells what is left.
 pub fn Client.clear(client: Client, home: str, pace: Pace, is_held: () -> bool)
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
     let deadline: Option<u64> = .None
     loop {
         client.sweep(home, pace, is_held) catch {
@@ -257,7 +258,7 @@ pub fn Client.clear(client: Client, home: str, pace: Pace, is_held: () -> bool)
 /// Tries once to remove everything from the state `home`. The Engine refuses the last collection while one
 /// of its clients holds the state. It cannot know of a client that has only just started.
 priv fn Client.sweep(client: Client, home: str, pace: Pace, is_held: () -> bool)
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
     let bases: Vec<str> = []
     for (name, kind) in client.list(home, pace, is_held)? {
         if kind == "base" {
@@ -281,7 +282,7 @@ pub fn replaced(home: str) -> sangulum_build.Problem {
 
 /// The name and kind of every object in the state `home`.
 priv fn Client.list(client: Client, home: str, pace: Pace, is_held: () -> bool) -> Vec<(str, str)>
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
     let reply = client.attempt(home, "list", [], pace, is_held)?
     let .List { items } = member(reply.answer, "objects")? else { fail invalid("`objects` is not a list") }
     let objects: Vec<(str, str)> = []
@@ -389,7 +390,7 @@ priv fn wait(problem: sangulum_build.Problem, pace: Pace, mut deadline: Option<u
 
 /// Runs one operation of the work on the state `home`, again and again while the state is busy.
 priv fn Client.request(client: Client, home: str, operation: str, args: Vec<str>, is_held: () -> bool) -> Reply
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
     let deadline: Option<u64> = .None
     loop {
         return client.attempt(home, operation, args, .Work, is_held) catch {
@@ -406,7 +407,7 @@ priv fn Client.request(client: Client, home: str, operation: str, args: Vec<str>
 /// alone, to a command that ran and failed. A removal can also meet files that somebody else still writes
 /// (`io` or `tool`) or an object that is still needed (`referenced`).
 priv fn Client.attempt(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace, is_held: () -> bool) -> Reply
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
     if !is_held() { fail replaced(home) }
     let request = client.start(home, operation, args, pace)?
     defer request.stop()
@@ -438,8 +439,8 @@ priv fn accept(move reply: Reply, operation: str, pace: Pace, home: str) -> Repl
 /// A signal to the group of this process can still hit a client that is not in its own group yet. That is an
 /// obstacle for a removal. For the work it is the signal that ends the request.
 priv fn Client.start(client: Client, home: str, operation: str, args: Vec<str>, pace: Pace) -> Request
-    needs { std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
-    client.check_signals(pace)?
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
+    client.check_active(pace)?
     let command = build_command(client.path, operation, args)
     let env = client.env.clone()
     env.push("SANGULUM_HOME=$home")
@@ -454,8 +455,8 @@ priv fn Client.start(client: Client, home: str, operation: str, args: Vec<str>, 
 /// Keep each child's response separate and bounded. Yield after a read so
 /// a verbose Engine cannot starve the other child or the signal watcher.
 priv fn Client.receive(client: Client, mut request: Request, operation: str, pace: Pace, timeout_ns: u64) -> Option<Reply>
-    needs { std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
-    client.check_signals(pace)?
+    needs { std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem, Interrupted, Obstacle } {
+    client.check_active(pace)?
     let ended: Option<std.sys.Exit> = try {
         if request.writing {
             request.writing = request.child.read_stdout_within(mut request.output, timeout_ns)? > 0
@@ -469,15 +470,16 @@ priv fn Client.receive(client: Client, mut request: Request, operation: str, pac
     }
     if request.output.len() > MAX_STATE_RESPONSE_BYTES { fail oversized(MAX_STATE_RESPONSE_BYTES) }
     let .Some(status) = ended else { return .None }
-    client.check_signals(pace)?
+    client.check_active(pace)?
     if !(pace is .Work) && status is .Signal { fail Obstacle { problem: unavailable("`${client.path}` was ended by ${ending(status)} during `$operation`") } }
     .Some(Reply { answer: read_answer(operation, request.output, status)?, status })
 }
 
-/// Fails if a signal arrived that ends an operation of this `pace`.
-pub fn Client.check_signals(client: Client, pace: Pace) needs { std.sys.Signals } fails { Interrupted } {
+/// Subscriber cancellation stops work, including a stalled prepare or fork. Cleanup keeps its own deadline.
+pub fn Client.check_active(client: Client, pace: Pace) needs { std.sys.Fs, std.sys.Signals } fails { sangulum_build.Problem, Interrupted } {
     if pace is .Close { return }
     if (std.sys.Signals.try_recv(client.signals) ?? .None) is .Some(signal) { fail Interrupted { signal } }
+    if pace is .Work { sangulum_build.workspace.check_subscription(client.subscription)? }
 }
 
 /// The Engine: the program that `SANGULUM_ENGINE` names, else the one beside this program, else the first on `PATH`.

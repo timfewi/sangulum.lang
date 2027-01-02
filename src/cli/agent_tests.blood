@@ -31,6 +31,21 @@ test "an agent cannot request execution in JSON or smuggle an ambiguous change t
     assert submit(r#"{"schema_version":1,"changed":["../x"]}"#)?.status == 2
 }
 
+test "control messages need a version and a private subscription and cannot select work" {
+    let key = std.text.repeat("ab", 32)
+    let field = "\"subscription\":\"$key\""
+    for mode in ["status", "cancel"] {
+        for fields in ["", ",\"subscription\":1", ",\"subscription\":\"bad\"", ",$field,$field", ",$field,\"changed\":[\"x\"]", ",$field,\"mode\":\"verify\""] {
+            let reply = submit("{\"schema_version\":1$fields}", mode)?
+            assert reply.status == 1 && reply.stdout.contains("\"invalid_request\"") && !reply.stdout.contains(key)
+        }
+        assert submit("{\"schema_version\":2,$field}", mode)?.stdout.contains("\"unsupported_version\"")
+    }
+    let change = "{\"schema_version\":1,\"changed\":[\"src/lib.blood\"],$field}"
+    assert submit(change)?.stdout.contains("\"invalid_request\"")
+    assert submit(change.replace(key, std.text.repeat("AB", 32)), "verify")?.stdout.contains("\"invalid_request\"")
+}
+
 test "explanations fit a byte budget without losing test selections" {
     let paths = r#"{"schema_version":1,"changed":["src/lib.blood","src/lib.blood"]"#
     let full = submit("$paths}")?

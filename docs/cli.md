@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.2.5
+Sangulum Build 0.3.0
 Build and test exactly what a change affects.
 
 Usage
@@ -19,7 +19,7 @@ Understand a change
   explain    Show how changed files reach one target
 
 Build and test
-  agent      Plan or verify the tests of a JSON change request
+  agent      Plan, verify or control a JSON change request
   plan       Show the build and test actions of a target or a change
   verify     Run the plan: reuse equal builds, run every test
 
@@ -41,7 +41,7 @@ failure, 2 for wrong usage and 128 plus the signal after an interruption.
 | ----------------------------------------------- | ------------------------------------------------------------------ |
 | [`affected --changed PATH ...`](#affected)      | Targets affected by the given paths                                |
 | [`explain TARGET --changed PATH ...`](#explain) | How those paths relate to a target                                 |
-| [`agent plan` and `agent verify`](#agent)       | Test selection, coverage gaps and optional execution evidence      |
+| [`agent`](#agent)                              | Test selection, execution evidence and verification status         |
 | [`plan TARGET`](#plan)                          | Ordered build and test actions                                     |
 | [`verify TARGET`](#verify)                      | Results of running the plan and hashes of successful build outputs |
 | [`engine`](#engine)                             | Availability of the Engine, or the answer to one of its commands   |
@@ -172,7 +172,7 @@ sangulum lang fmt < BUILD.sangulum
 
 ## Agent
 
-For a handoff, the caller chooses the project and whether to run commands. Both modes require
+For a handoff, the caller chooses the project and whether to run commands. All modes require
 `--json`. Pass a single [request](../examples/agent-request.json) on stdin, up to 1 MiB of UTF-8.
 
 ```sh
@@ -191,7 +191,7 @@ previous plan or by `sangulum lang id BUILD.sangulum`. This binds the manifest a
 Track the source revision separately and verify a trusted, stationary checkout. A path list grants
 no permission to execute commands.
 
-Both modes report `operation: "agent"`, `mode`, the supported `capabilities`, `manifest_id`,
+Plan and verify report `operation: "agent"`, `mode`, the supported `capabilities`, `manifest_id`,
 normalized `changed` paths and the following fields.
 
 - `targets`, `excluded` and `undeclared` follow [affected](#affected). Excluded paths get no coverage.
@@ -223,6 +223,48 @@ narrower scope than the planner, which also matches overlapping paths. Neither p
 The [JSON Schema](agent-v1.schema.json) describes the request, response, action, impact and
 certificate shapes. Check the relevant definition and also validate the evidence against trusted
 inputs. For a reviewed plan, see the [execution adapter](language/WORKFLOW.md#review-and-execute-a-trusted-plan).
+
+### Control a verification
+
+`agent verify` runs in the foreground. For a job that another process can
+check or cancel, the trusted caller generates 32 random bytes, encodes them
+as 64 lowercase hexadecimal digits and adds the string as `subscription`
+to the JSON request. Generate it after reviewing the plan. Keep it private:
+anyone with this value and access to the same project and state directory
+can control that request. Never take it from an untrusted change, put it
+in command arguments or log it. `agent plan` refuses this field.
+
+From a second process pass only `schema_version: 1` and the same
+`subscription` on stdin. Use the same resolved project directory and
+`SANGULUM_BUILD_HOME`. For example, with the control request in a private
+file outside the checkout:
+
+```sh
+sangulum agent status --project fixtures/diamond --json < control.json
+sangulum agent cancel --project fixtures/diamond --json < control.json
+```
+
+Both replies include `operation: "agent"`, `mode`, `ok`, `schema_version: 1`,
+`job_id` and `state`. The ID also appears in the verification report.
+It identifies one subscriber and cannot authorize a query. Build has no
+command to list subscriptions. A successful control request (exit 0)
+confirms only the reported state. Use the original `verify` result to
+establish which tests ran.
+
+| State | Meaning |
+| --- | --- |
+| `running` | The request is live. It can be preparing, waiting for a shared build or running commands. |
+| `cancelling` | Build accepted the cancellation. Allow time for commands to stop and workspaces to close. |
+| `cancelled` | The verification stopped with error `cancelled` (exit 1). |
+| `succeeded` / `failed` | Verification finished. A later cancellation leaves the result unchanged. |
+| `interrupted` | The coordinator exited without recording a final result. Check the inputs and retry with a fresh subscription. |
+
+`unknown_job` (exit 1) means there is no registration for this combination
+of project, state directory and subscription. Check the original process:
+registration follows manifest and coverage checks. `subscription_used` (exit 1)
+prevents a repeated submission from starting more work. Query the existing
+job, or use a new subscription for a new verification. See
+[recovery and retention](reuse.md#subscriber-recovery).
 
 ## Plan
 

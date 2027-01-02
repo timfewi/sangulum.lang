@@ -371,6 +371,32 @@ queue behind each other, but sharing requires a full fingerprint match.
 The operating system releases locks on process exit. Leave the directories
 in place while any request is running.
 
+### Subscriber recovery
+
+Each [tracked verification](cli.md#control-a-verification) holds its own
+directory lock in `jobs/subscribers/JOB_ID`. The ID is derived from the
+resolved project path and the private subscription. Build stores the state
+there and keeps the subscription out of commands, reports and cache keys.
+This assumes trusted projects and a private state directory. Processes
+running as the same user can access that user's files.
+
+Cancellation and completion take turns under the parent directory lock.
+The first one recorded wins. The coordinator checks for cancellation while
+waiting for locks and polling commands. Preparation and cleanup can delay
+the response. If the coordinator dies before recording a terminal state,
+its lock disappears and a later query reports `interrupted`.
+
+Cancelling a waiter leaves the producer running. If the producer exits,
+one waiter takes the build lock, checks the index and verifies the object
+again. It can use an already published result or rebuild a missing object
+from its own inputs. Other waiters can then join. Each caller still needs
+fresh tests. A job state alone never authorizes reuse.
+
+Build keeps one small directory per tracked request so that later queries
+and duplicate submissions remain unambiguous. There is no automatic expiry.
+Keep the records until all callers have finished and no longer need them.
+Removing a record also removes duplicate protection for that subscription.
+
 ## Measuring incremental work
 
 One local Linux run used the pinned shell, a release CLI and a separate

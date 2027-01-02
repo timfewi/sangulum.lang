@@ -69,11 +69,12 @@ priv struct Evidence {
 
 /// The CLI supplies the start of validation so planning time covers
 /// manifest reading, graph checks, state lookup and expansion.
-pub fn targets(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>, keep_outputs: Option<str>, start: u64) -> Report
+pub fn targets(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>, keep_outputs: Option<str>, start: u64,
+    subscription: str = "") -> Report
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let (actions, history) = sangulum_build.workspace.prepare_plan(project, graph, names, start)?
-    run(project, graph.manifest.targets, actions, keep_outputs, true, history)?
+    run(project, graph.manifest.targets, actions, keep_outputs, true, history, subscription)?
 }
 
 /// Runs ready actions concurrently. A failed command does not end the request. Everything
@@ -82,10 +83,10 @@ pub fn targets(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>,
 /// report stands.
 pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: Vec<sangulum_build.graph.Action>,
     keep_outputs: Option<str> = .None, parallel: bool = true,
-    move history: sangulum_build.workspace.History = sangulum_build.workspace.transient()) -> Report
+    move history: sangulum_build.workspace.History = sangulum_build.workspace.transient(), subscription: str = "") -> Report
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
-    let run = sangulum_build.workspace.open(project, targets, actions)?
+    let run = sangulum_build.workspace.open(project, targets, actions, subscription)?
     let label: Option<str> = if (actions.any { action => !action.outputs.is_empty() }) { keep_outputs.clone() } else { .None }
     let outputs = run.prepare_outputs(label) catch { error => {
         run.close() ?? ()
