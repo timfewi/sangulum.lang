@@ -95,6 +95,8 @@ Independent actions can wait for [other projects](reuse.md#concurrent-requests)
 to finish a command. CPU, memory and I/O budgets apply to build and test
 commands across projects. Set them in the caller's environment. They leave
 the target declarations, dependencies and plan unchanged.
+An [agent subscription](cli.md#control-a-verification) belongs to one
+verification request. It never appears in a target or its command.
 
 In the Blood example, `compiler` depends on `parser` and `parser` on `core`,
 so `compiler` reads these files:

@@ -457,7 +457,7 @@ test "a state is only cleared if the Engine lists nothing afterwards" {
 
 /// Removes the branch or, without regard to signals, the whole state. Returns what stopped it.
 priv fn stop_reason(client: Client, whole: bool) -> str
-    needs { std.sys.Clock, std.sys.Process, std.sys.Signals } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     try {
         if whole { client.clear("/state", .Close) { true }? } else { client.drop(branch()) { true }? }
         "nothing"

@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.3.0] - 2027-01-02
+
+### Added
+
+- [Check or cancel](docs/cli.md#control-a-verification) one agent verification while other callers sharing its builds continue.
+
 ## [0.2.5] - 2027-01-02
 
 ### Added

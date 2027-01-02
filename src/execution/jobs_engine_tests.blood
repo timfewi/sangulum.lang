@@ -18,13 +18,13 @@ fi
 "#
 
 /// A request in a process of its own. Four CPUs stand for two commands at a time.
-priv fn consumer(dir: str, project: Project, number: u64, cpus: u64 = 4, target: str = "compiler", limits: Vec<str> = []) -> std.sys.IoChild
+priv fn consumer(dir: str, project: Project, number: u64, cpus: u64 = 4, target: str = "compiler", limits: Vec<str> = [],
+    subscription: str = "") -> std.sys.IoChild
     needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let command = std.sys.command("sh")
-    for arg in ["-c", r#"exec "$1" verify "$5" --project "$2" --keep-outputs "$4" --json > "$3""#, "verify",
-        "$dir/cli", project.dir.clone(), "$dir/report-$number", "copy-$number", target.clone()] {
-        std.sys.arg(mut command, arg)
-    }
+    let command = std.sys.command("$dir/cli")
+    let args: Vec<str> = if subscription.is_empty() { ["verify", target.clone(), "--keep-outputs", "copy-$number"] } else { ["agent", "verify"] }
+    args.append_cloned(["--project", project.dir.clone(), "--json"])
+    for arg in args { std.sys.arg(mut command, arg) }
     let env = [
         "SANGULUM_ENGINE=$dir/engine", "SANGULUM_BUILD_HOME=${project.home}", "SANGULUM_BUILD_CPUS=$cpus",
         "REAL_ENGINE=${std.sys.Env.var("SANGULUM_ENGINE") ?? ""}", "TEST_BLOOD=${project.path}/blood",
@@ -32,7 +32,16 @@ priv fn consumer(dir: str, project: Project, number: u64, cpus: u64 = 4, target:
     env.append_cloned(limits)
     for name in ["PATH", "SANGULUM_BLOOD_V1_PATH", "BLOOD_CC"] { env.push("$name=${std.sys.Env.var(name) ?? ""}") }
     command.env = .Some(env)
-    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: if subscription.is_empty() { .Null } else { .Pipe }, stdout: .File { path: "$dir/report-$number" },
+        stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+    errdefer child.abort()
+    if !subscription.is_empty() {
+        child.write_all("{\"schema_version\":1,\"changed\":[\"src/$target.blood\"],\"subscription\":\"$subscription\"}")?
+        child.close_stdin()
+    }
+    move child
 }
 
 /// Both the owner and each waiter keep the reservation directory open.
@@ -349,6 +358,112 @@ test "a request without a slot does not keep a build from one that has some" {
     }
 }
 
+@timeout(ms: 60000)
+test "a subscriber can cancel while waiting or running and another subscriber still finishes" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        let a = std.text.repeat("ab", 32)
+        let b = std.text.repeat("cd", 32)
+        let c = std.text.repeat("ef", 32)
+        provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(project.home)?) } {
+            let owner = sangulum_build.workspace.ticket(project.dir, a)?
+            let waiting = sangulum_build.workspace.ticket(project.dir, b)?
+            let survivor = sangulum_build.workspace.ticket(project.dir, c)?
+            let first = consumer(dir, project, 1, 2, "compiler", [], a)?
+            defer first.abort()
+            sangulum_build.workspace.await() { (std.sys.Fs.read_text(project.log) ?? "").lines().len() == 1 }
+            assert owner.status(false)? == "running"
+            let second = consumer(dir, project, 2, 2, "compiler", [], b)?
+            defer second.abort()
+            sangulum_build.workspace.await() { at_job(second, "${project.home}/jobs/slot-0") }
+            assert waiting.status(true)? == "cancelling"
+            assert second.wait_within(5000000000)? == .Some(.Code(1))
+            assert waiting.status(true)? == "cancelled" && owner.status(false)? == "running"
+            let third = consumer(dir, project, 3, 2, "compiler", [], c)?
+            defer third.abort()
+            sangulum_build.workspace.await() { at_job(third, "${project.home}/jobs/slot-0") }
+            assert owner.status(true)? == "cancelling"
+            assert first.wait_within(5000000000)? == .Some(.Code(1))
+            assert owner.status(false)? == "cancelled" && survivor.status(false)? == "running"
+            for i in 1..=2 {
+                let answer = std.sys.Fs.read_text("$dir/report-$i")?
+                assert answer.contains("\"code\":\"cancelled\"") && !answer.contains("\"artifacts\"")
+            }
+            for gate in ["tests", "build"] { std.sys.write_text("${project.path}/blood.$gate", "")? }
+            assert third.wait_within(15000000000)? == .Some(.Code(0))
+            assert survivor.status(true)? == "succeeded"
+            let report = std.json.decode<JobReport>(std.sys.Fs.read_text("$dir/report-3")?)?
+            assert report.ok && report.artifacts.len() == 3 && report.actions.filter { step => step.tests.is_some() }.len() == 3
+            assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+        }
+    }
+}
+
+test "a subscription interrupts an unresponsive Engine during preparation" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        let hold = r#"if [ "$2" = prepare ]; then
+    echo $$ > "$0.pid"
+    exec sleep 6
+fi"#
+        sangulum_build.workspace.install(dir, "engine", STUB_COMMANDS.replace("#!/bin/sh", "#!/bin/sh\n$hold"))?
+        let key = std.text.repeat("12", 32)
+        let ticket = provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(project.home)?) } {
+            sangulum_build.workspace.ticket(project.dir, key)?
+        }
+        let child = consumer(dir, project, 1, 2, "compiler", [], key)?
+        defer child.abort()
+        sangulum_build.workspace.await() { std.sys.Fs.exists("$dir/engine.pid") ?? false }
+        assert ticket.status(true)? == "cancelling"
+        assert child.wait_within(3000000000)? == .Some(.Code(1))
+        assert ticket.status(false)? == "cancelled" && sangulum_build.workspace.has_ended("$dir/engine.pid")
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
+test "after executor death a new subscription reuses only the builds already published" {
+    provide { sangulum_build.workspace.Machine } {
+        if !pinned_tools() { return }
+        let temp = std.test.TempDir.with_prefix("sangulum-build")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let dir = temp.path()
+        let project = gated_project(temp)?
+        for gate in ["tests", "build"] { std.sys.write_text("${project.path}/blood.$gate", "")? }
+        let die = r#"case "$2 $*" in
+    exec*" blood --frozen build diamond.compiler.main "*) kill -9 "$$" ;;
+esac"#
+        sangulum_build.workspace.install(dir, "engine", STUB_COMMANDS.replace("#!/bin/sh", "#!/bin/sh\n$die"))?
+        let key = std.text.repeat("34", 32)
+        let ticket = provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(project.home)?) } {
+            sangulum_build.workspace.ticket(project.dir, key)?
+        }
+        let first = consumer(dir, project, 1, 2, "compiler", [], key)?
+        defer first.abort()
+        assert first.wait_within(10000000000)? == .Some(.Code(1))
+        assert ticket.status(false)? == "failed"
+        let failure = std.sys.Fs.read_text("$dir/report-1")?
+        assert failure.contains("signal 9") && !failure.contains("\"artifacts\"")
+        sangulum_build.workspace.install(dir, "engine", STUB_COMMANDS)?
+        let retry = consumer(dir, project, 2, 2, "compiler", [], std.text.repeat("56", 32))?
+        defer retry.abort()
+        assert retry.wait_within(10000000000)? == .Some(.Code(0))
+        let result = std.json.decode<JobReport>(std.sys.Fs.read_text("$dir/report-2")?)?
+        assert result.ok && result.artifacts.len() == 3
+        assert result.actions.filter { step => step.decision == "reused" }.map { step => step.id.clone() } == ["core:build", "parser:build"]
+        assert result.actions.any { step => step.id == "compiler:build" && step.decision == "executed" }
+        assert result.actions.filter { step => step.tests.is_some() && step.decision == "executed" }.len() == 3
+        assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
+    }
+}
+
 test "a waiting request can leave and survivors take over a killed build exactly once" {
     provide { sangulum_build.workspace.Machine } {
         if !pinned_tools() { return }
@@ -358,7 +473,11 @@ test "a waiting request can leave and survivors take over a killed build exactly
         let project = gated_project(temp)?
         let before = sangulum_build.workspace.describe(project.dir)?
         std.sys.write_text("${project.path}/blood.tests", "")?
-        let producer = consumer(dir, project, 1)?
+        let key_id = std.text.repeat("a5", 32)
+        let subscriber = provide { std.sys.Env.Overlay(sangulum_build.workspace.with_home(project.home)?) } {
+            sangulum_build.workspace.ticket(project.dir, key_id)?
+        }
+        let producer = consumer(dir, project, 1, 4, "compiler", [], key_id)?
         defer producer.abort()
         let core = "--frozen build diamond.core.main --dev -o build/core"
         sangulum_build.workspace.await() { (std.sys.Fs.read_text(project.log) ?? "").contains(core) }
@@ -381,6 +500,7 @@ test "a waiting request can leave and survivors take over a killed build exactly
         sangulum_build.workspace.await() { at_job(left, key) && at_job(right, key) }
         std.sys.Process.kill(producer.pid().to_u64(), 9)?
         assert producer.wait_within(5000000000)? == .Some(.Signal(9))
+        assert subscriber.status(false)? == "interrupted" && subscriber.status(true)? == "interrupted"
         // A second core command must start even before the original gate
         // opens. An inherited lock would keep both survivors waiting.
         sangulum_build.workspace.await() {
@@ -408,6 +528,13 @@ test "a waiting request can leave and survivors take over a killed build exactly
         }
         decisions.sort()
         assert decisions == ["executed", "joined"]
+        std.sys.Fs.remove("${project.home}/objects/${clean.artifacts[0].sha256}")?
+        let retry = consumer(dir, project, 5)?
+        defer retry.abort()
+        assert retry.wait_within(10000000000)? == .Some(.Code(0))
+        let rebuilt = std.json.decode<JobReport>(std.sys.Fs.read_text("$dir/report-5")?)?
+        assert rebuilt.artifacts == clean.artifacts
+        assert rebuilt.actions.any { step => step.decision == "executed" && step.reason == "object_unavailable" }
         assert sangulum_build.workspace.list_runs(project.home)?.is_empty()
         assert sangulum_build.workspace.describe(project.dir)? == before
     }

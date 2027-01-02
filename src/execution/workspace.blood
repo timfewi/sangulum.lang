@@ -86,7 +86,7 @@ priv const HOME_ENTRIES: [(str, std.sys.FileKind); 1] = [("v1", .Dir)]
 /// once and imports the commit of `project` as the base of the workspaces. `targets` are all targets of
 /// the manifest: an unsafe output is refused even if no action makes it. Also removes runs whose process
 /// was killed. A run must be closed. If this fails, there is nothing to close.
-pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: Vec<sangulum_build.graph.Action>) -> Run
+pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: Vec<sangulum_build.graph.Action>, subscription: str = "") -> Run
     needs { Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let source = std.sys.Fs.resolve(project) catch {
@@ -115,8 +115,9 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
     let files = capture(source, actions)?
     let hashes = file_digests(files)
     let asking = if selected.items_view().any({ toolset => toolset.native.c }) { find_asking(files) } else { Set.new() }
+    check_subscription(subscription)?
     let runs = create_root(root)?
-    let client = sangulum_build.engine.connect()?
+    let client = sangulum_build.engine.connect(subscription)?
     try { recover(client, runs)? } catch {
         error => {
             client.close() ?? ()
@@ -139,7 +140,7 @@ pub fn open(project: str, targets: Vec<sangulum_build.manifest.Target>, actions:
 priv fn check_active(run: Run) needs { std.sys.Fs, std.sys.Signals }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     run.claim.prove()?
-    run.client.check_signals(.Work)?
+    run.client.check_active(.Work)?
 }
 
 /// The tools for the commands of `target`.
@@ -595,7 +596,7 @@ priv fn Claim.take_lease(claim: Claim, client: sangulum_build.engine.Client, pac
         } else {
             return
         }
-        client.check_signals(pace)?
+        client.check_active(pace)?
         if std.sys.Clock.now() >= deadline { fail sangulum_build.engine.in_use(claim.home()) }
         std.sys.Clock.sleep(std.time.Duration { ns: REMOVAL_PAUSE_NS })
     }

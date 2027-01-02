@@ -18,7 +18,7 @@ Starting a new project? [Describe the first target](references/manifest.md#start
 using the project's existing sources and tests.
 
 Check `sangulum --version` and `sangulum --help` against the project's pin.
-These examples use Build 0.2.5. On Linux with Nix flakes, choose the
+These examples use Build 0.3.0. On Linux with Nix flakes, choose the
 command that matches the directory you are in.
 
 - In a project without its own pin, `nix run github:timfewi/sangulum.build -- lang graph BUILD.sangulum`

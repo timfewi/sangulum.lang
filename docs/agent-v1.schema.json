@@ -12,6 +12,18 @@
     "count": {"type": "integer", "minimum": 0},
     "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "request": {
+      "oneOf": [{"$ref": "#/$defs/change"}, {"$ref": "#/$defs/control"}]
+    },
+    "control": {
+      "type": "object",
+      "required": ["schema_version", "subscription"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": 1},
+        "subscription": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "change": {
       "type": "object",
       "required": ["schema_version", "changed"],
       "additionalProperties": false,
@@ -19,7 +31,8 @@
         "schema_version": {"const": 1},
         "changed": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "^[^/]"}},
         "max_bytes": {"type": "integer", "minimum": 2, "maximum": 1048576},
-        "manifest_id": {"$ref": "#/$defs/digest"}
+        "manifest_id": {"$ref": "#/$defs/digest"},
+        "subscription": {"$ref": "#/$defs/digest"}
       }
     },
     "action": {
@@ -49,11 +62,26 @@
       }
     },
     "response": {
+      "oneOf": [{"$ref": "#/$defs/report"}, {"$ref": "#/$defs/job"}]
+    },
+    "job": {
+      "type": "object",
+      "required": ["schema_version", "operation", "ok", "mode", "job_id", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {"const": 1}, "operation": {"const": "agent"}, "ok": {"const": true},
+        "mode": {"enum": ["status", "cancel"]},
+        "job_id": {"$ref": "#/$defs/digest"},
+        "state": {"enum": ["running", "cancelling", "cancelled", "succeeded", "failed", "interrupted"]}
+      }
+    },
+    "report": {
       "type": "object",
       "required": ["schema_version", "operation", "ok"],
       "properties": {
         "schema_version": {"const": 1}, "operation": {"const": "agent"}, "ok": {"type": "boolean"},
         "mode": {"enum": ["plan", "verify"]}, "capabilities": {"$ref": "#/$defs/names"},
+        "job_id": {"$ref": "#/$defs/digest"},
         "manifest_id": {"$ref": "#/$defs/digest"}, "changed": {"$ref": "#/$defs/names"},
         "targets": {"$ref": "#/$defs/names"}, "tests": {"$ref": "#/$defs/names"},
         "excluded": {"$ref": "#/$defs/names"}, "undeclared": {"$ref": "#/$defs/names"},

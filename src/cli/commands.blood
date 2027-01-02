@@ -28,9 +28,9 @@ priv fn program() -> sangulum_build.help.Program {
             ]),
             ("Build and test", [
                 sangulum_build.help.Command {
-                    name: "agent", summary: "Plan or verify the tests of a JSON change request", usage: "(plan | verify) --json [--project DIR]",
+                    name: "agent", summary: "Plan, verify or control a JSON change request", usage: "(plan | verify | status | cancel) --json [--project DIR]",
                     options: [PROJECT, JSON],
-                    notes: "Read schema_version 1 and changed paths from stdin. Only verify runs commands.\nRefuse unknown paths and affected targets without a test. See docs/cli.md.",
+                    notes: "Read schema_version 1 from stdin. Plan and verify select tests by changed paths.\nOnly verify runs commands. Status and cancel need its private subscription.\nSee docs/cli.md.",
                     example: "sangulum agent plan --json < request.json",
                 },
                 sangulum_build.help.Command {

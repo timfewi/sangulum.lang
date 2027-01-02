@@ -1,15 +1,16 @@
-/// The caller controls execution and the project. A change request on stdin can select paths only.
+/// The caller selects the operation and project. A subscription controls only its own request.
 namespace sangulum_build
 
 priv struct ChangeRequest {
     paths: Vec<str>,
     max_bytes: u64,
     manifest_id: Option<str>,
+    ticket: Option<sangulum_build.workspace.Ticket>,
 }
 
 priv fn invalid_request(message: str) -> Problem { problem("invalid_request", message) }
 
-priv fn read_change() -> ChangeRequest needs { std.sys.Stdio } fails { Problem } {
+priv fn read_change(mode: str, project: str) -> ChangeRequest needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Problem } {
     let source = std.sys.Stdio.read_all_bytes(1_048_576) catch {
         std.sys.IoError { .. } => fail invalid_request("cannot read stdin or it exceeds 1048576 bytes"),
     }
@@ -18,16 +19,27 @@ priv fn read_change() -> ChangeRequest needs { std.sys.Stdio } fails { Problem }
     }
     let root = doc.root()
     if !root.is_object() { fail invalid_request("expected one object") }
+    let control = mode is "status" | "cancel"
     let seen: Vec<str> = []
     let fields = root.fields()
     while fields.next(root) is .Some(field) {
         let key = field.key_str()
-        if !(key is "schema_version" | "changed" | "max_bytes" | "manifest_id") { fail invalid_request("unknown field") }
+        let allowed = match key {
+            "schema_version" => true,
+            "subscription" => mode != "plan",
+            "changed" | "max_bytes" | "manifest_id" => !control,
+            _ => false,
+        }
+        if !allowed { fail invalid_request("unknown field") }
         if seen.contains(key) { fail invalid_request("repeated field `$key`") }
         seen.push(key)
     }
     let .Some(version) = root.get("schema_version") else { fail invalid_request("missing schema_version") }
     if version.as_u64() != .Some(1) { fail problem("unsupported_version", "use schema_version 1") }
+    let ticket: Option<sangulum_build.workspace.Ticket> = if root.get("subscription") is .Some(value) {
+        .Some(sangulum_build.workspace.ticket(project, value.as_str() ?? fail invalid_request("subscription must be a string"))?)
+    } else { .None }
+    if control { return ChangeRequest { paths: [], max_bytes: 0, manifest_id: .None, ticket } }
     let .Some(changed) = root.get("changed") else { fail invalid_request("missing changed") }
     if !changed.is_array() || changed.len() == 0 { fail invalid_request("changed needs a nonempty array of paths") }
     let paths: Vec<str> = []
@@ -42,7 +54,7 @@ priv fn read_change() -> ChangeRequest needs { std.sys.Stdio } fails { Problem }
     let expected: Option<str> = if root.get("manifest_id") is .Some(id) {
         .Some(id.as_str() ?? fail invalid_request("manifest_id must be the string returned by plan"))
     } else { .None }
-    ChangeRequest { paths, max_bytes: budget, manifest_id: expected }
+    ChangeRequest { paths, max_bytes: budget, manifest_id: expected, ticket }
 }
 
 /// A prefix in target order. Count brackets and separators too. Never discard actions or failures to fit.
@@ -61,13 +73,42 @@ priv fn explain_change(graph: sangulum_build.graph.Graph, paths: Vec<str>, selec
     explanations
 }
 
+priv fn verify_change(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>, start: u64,
+    ticket: Option<sangulum_build.workspace.Ticket>) -> sangulum_build.verify.Report
+    needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { Problem, sangulum_build.engine.Interrupted } {
+    let .Some(job) = ticket else { return sangulum_build.verify.targets(project, graph, names, .None, start)? }
+    let sub = job.subscribe()?
+    defer sub.release()
+    let result = sangulum_build.verify.targets(project, graph, names, .None, start, sub.path()) catch {
+        Problem { code, message } => {
+            sub.finish(false)?
+            fail problem(code, message)
+        },
+        _ => ?
+    }
+    sub.finish(result.failures().is_empty())?
+    result
+}
+
 priv fn agent(request: Request) -> Answer
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { Problem, sangulum_build.engine.Interrupted } {
     expect_operands(request, ["MODE"])?
     let mode = request.operands[0]
-    if !request.json || !(mode is "plan" | "verify") { fail problem("usage", "use `agent plan --json` or `agent verify --json`") }
-    let change = read_change()?
+    if !request.json || !(mode is "plan" | "verify" | "status" | "cancel") {
+        fail problem("usage", "use `agent (plan | verify | status | cancel) --json`")
+    }
+    let change = read_change(mode, request.project)?
+    if mode is "status" | "cancel" {
+        let .Some(job) = change.ticket else { fail invalid_request("missing subscription") }
+        let state = job.status(mode == "cancel")?
+        return Answer { output: response("agent", true) { w =>
+            w.field_str("mode", mode)
+            w.field_str("job_id", job.id)
+            w.field_str("state", state)
+        } }
+    }
     let start = std.sys.Clock.now()
     let paths = sangulum_build.affected.normalize(request.project, change.paths)?
     let files = sangulum_build.manifest.read(std.path.join(request.project, sangulum_build.manifest.FILE))?
@@ -93,7 +134,7 @@ priv fn agent(request: Request) -> Answer
         error = .Some(problem("missing_coverage", "declare unknown paths and select tests for every affected target"))
     }
     if mode == "verify" && error.is_none() {
-        let result = sangulum_build.verify.targets(request.project, graph, names, .None, start)?
+        let result = verify_change(request.project, graph, names, start, change.ticket)?
         for step in result.steps {
             if step.action.kind == .Test { tests.push(step.action.id.clone()) }
         }
@@ -109,7 +150,8 @@ priv fn agent(request: Request) -> Answer
     let output = response("agent", error.is_none()) { w =>
         if error is .Some(reason) { w.field("error", reason) }
         w.field_str("mode", mode)
-        w.field("capabilities", ["plan", "verify", "manifest_id", "max_bytes"].to_vec())
+        w.field("capabilities", ["plan", "verify", "manifest_id", "max_bytes", "subscription", "status", "cancel"].to_vec())
+        if report.is_some() && change.ticket is .Some(job) { w.field_str("job_id", job.id) }
         w.field_str("manifest_id", identity)
         w.field("changed", paths)
         w.field("targets", names)
