@@ -5,6 +5,12 @@ User-visible changes appear here, newest first. For older entries, see
 
 ## Unreleased
 
+## [0.3.1] - 2027-01-02
+
+### Added
+
+- [Live progress](docs/cli.md#terminal-progress) for `verify` and `just build` shows parallel actions, cache hits, fresh tests and elapsed time.
+
 ## [0.3.0] - 2027-01-02
 
 ### Added
@@ -218,10 +224,3 @@ User-visible changes appear here, newest first. For older entries, see
   or on `PATH`, so `SANGULUM_ENGINE` is optional.
 - Messages about wrong usage say "command" instead of "operation" and name the page that helps. JSON keeps the
   field `operation`.
-
-## [0.0.10] - 2026-12-31
-
-### Changed
-
-- Go programs with embedded data and other files that are no sources are reused, also with vendored
-  licenses. Blood and Go targets are reused even if they need a target in another language.

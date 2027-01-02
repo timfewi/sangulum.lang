@@ -15,6 +15,8 @@
 Sangulum Build reads [`BUILD.sangulum`](fixtures/diamond/BUILD.sangulum), works out which
 targets a file change affects, explains why, and plans or runs their builds and tests.
 
+[![Terminal output for the Diamond example: three builds reused, five fresh tests passed](docs/terminal.svg)](docs/cli.md#terminal-progress)
+
 - **Know what changed.** `affected` lists the targets an edit can change and
   `explain` shows the dependency path that leads there.
 - **No forgotten sources.** For each language with a target, `plan` and `verify` refuse
@@ -27,7 +29,7 @@ targets a file change affects, explains why, and plans or runs their builds and 
   inputs match, and it runs every test again.
 
 > [!WARNING]
-> **0.3.0 is still in development and has not reached alpha.**
+> **0.3.1 is still in development and has not reached alpha.**
 > The manifest format and CLI may change. Use `verify` only with
 > [trusted projects](SECURITY.md).
 
@@ -129,6 +131,12 @@ with that subscription to check or stop just that caller's job. Other agents
 sharing the same build can still finish and run their own tests.
 
 ### Try an incremental build
+
+In a terminal, [live progress](docs/cli.md#terminal-progress) shows what's
+running in parallel. The bar advances as actions finish. Run the same
+verification twice to see builds move from `built` to `reused` while the
+tests run again. `just build` shows each stage of the self-build, including
+the time and result of each action.
 
 Each language has an example with the same target. They need only the standard
 library of the language. Set `example` to `hello-blood` or `hello-go` and use a

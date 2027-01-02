@@ -1,0 +1,196 @@
+/// Inline progress on stderr. Only the current line is transient; no terminal
+/// modes, cursor visibility or scrollback need restoring after a signal.
+namespace sangulum_build.verify
+
+priv const RESET: str = "\u{1b}[0m"
+priv const ERASE: str = "\r\u{1b}[2K"
+
+priv struct Running {
+    id: str,
+    since: u64,
+}
+
+pub struct Progress {
+    priv colors: sangulum_build.terminal.Palette = sangulum_build.terminal.Palette {},
+    priv width: u64 = 0,
+    priv details: bool = false,
+    priv start: u64 = 0,
+    priv last: Option<u64> = .None,
+    priv visible: bool = false,
+    priv total: u64 = 0,
+    priv done: u64 = 0,
+    priv running: Vec<Running> = [],
+    priv built: u64 = 0,
+    priv reused: u64 = 0,
+    priv joined: u64 = 0,
+    priv passed: u64 = 0,
+    priv failed: u64 = 0,
+    priv skipped: u64 = 0,
+}
+
+pub fn progress(json: bool, start: u64) -> Progress needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let mode = std.sys.Env.var("SANGULUM_BUILD_PROGRESS") ?? "auto"
+    if !(std.sys.Env.var("CI") ?? "").is_empty() { return Progress {} }
+    if mode != "tty" && (mode != "auto" || json || !std.sys.Stdio.is_tty(1)) { return Progress {} }
+    let colors = sangulum_build.terminal.palette(2)
+    if colors.red.is_empty() { return Progress {} }
+    let cols = std.num.parse_u64(std.sys.Env.var("COLUMNS") ?? "") ?? terminal_columns()
+    if cols < 40 { return Progress {} }
+    Progress { colors, width: std.num.min(cols, 100) - 1, start, details: json }
+}
+
+/// Shells rarely export COLUMNS. Query the terminal on stderr even when stdin is a pipe.
+priv fn terminal_columns() -> u64 needs { std.sys.Process } {
+    let command = std.sys.command("stty")
+    command.args = ["-F", "/proc/${std.sys.Process.pid()}/fd/2", "size"]
+    command.timeout_ns = 100000000
+    let size = (std.sys.Process.run(command) ?? return 72).stdout.trim().split(" ")
+    if size.len() != 2 { return 72 }
+    let cols = std.num.parse_u64(size[1]) ?? 72
+    if cols == 0 { 72 } else { cols }
+}
+
+priv fn elapsed(ns: u64) -> str {
+    let ms = ns / 1000000
+    if ms < 1000 { return "${ms}ms" }
+    "${ms / 1000}.${ms / 100 % 10}s"
+}
+
+priv fn shorten(text: str, width: u64) -> str {
+    if text.len() <= width { return text.clone() }
+    if width < 2 { return "" }
+    "${text[..text.floor_char_boundary(width - 1)]}…"
+}
+
+priv fn Progress.write(mut view: Progress, text: str) needs { std.sys.Stdio } {
+    if view.width == 0 { return }
+    std.sys.Stdio.write_err_bytes_no_sigpipe(text) catch {
+        std.sys.IoError { .. } => { view.width = 0; view.visible = false },
+    }
+}
+
+pub fn Progress.clear(mut view: Progress) needs { std.sys.Stdio } {
+    if view.visible {
+        view.write(ERASE)
+        view.visible = false
+    }
+}
+
+pub fn Progress.begin(mut view: Progress, count: u64) needs { std.sys.Stdio } {
+    if view.width == 0 { return }
+    view.total = count
+    let label = if count == 1 { "1 action" } else { "$count actions" }
+    let line = "─".repeat(view.width.saturating_sub(24 + label.len()))
+    let colors = view.colors
+    view.write("  ${colors.red}◆ sangulum${RESET}  ${colors.sand}verify$RESET  ${colors.rule}$line  ${colors.muted}$label$RESET\n")
+}
+
+pub fn Progress.started(mut view: Progress, id: str) needs { std.sys.Clock } {
+    if view.width == 0 { return }
+    view.running.push(Running { id: id.clone(), since: std.sys.Clock.now() })
+    view.last = .None
+}
+
+priv fn Progress.activity(view: Progress, now: u64, room: u64) -> str {
+    let n = view.running.len()
+    if n == 0 { return shorten("Scheduling actions", room) }
+    let names = view.running.map { item => item.id.clone() }
+    let all = std.text.join(names, " · ")
+    if n == 1 { return shorten(all, room) }
+    let prefix = "$n active  "
+    if room <= prefix.len() { return shorten(prefix, room) }
+    let free = room - prefix.len()
+    if std.text.str_width(all) <= free { return "$prefix$all" }
+    let at = (now - view.start) / 1500000000 % n
+    "$prefix${shorten(names[at], free)}"
+}
+
+priv fn Progress.line(view: Progress, now: u64, final: bool) -> str {
+    let tick = (now - view.start) / 100000000
+    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    let failed = view.failed != 0
+    let mark = if !final { spinner[tick % 10] } else if failed { "✗" } else { "✓" }
+    let colors = view.colors
+    let color = if final && !failed { colors.sand } else { colors.red }
+    let time = elapsed(now - view.start)
+    let count = "${view.done}/${view.total}"
+    let free = view.width.saturating_sub(11 + count.len() + time.len())
+    let width = std.num.min(view.width / 4, free.saturating_sub(10))
+    let filled = width * view.done / std.num.max(1, view.total)
+    let bar = "${colors.red}${"━".repeat(filled)}$RESET${colors.rule}${"─".repeat(width - filled)}$RESET"
+    let room = free - width
+    let title = if !final { view.activity(now, room) } else if failed { "Failed" } else { "Verified" }
+    if !final && !view.details {
+        let hits = view.reused + view.joined
+        let counters = ""
+        if hits > 0 { counters.push(if hits == 1 { " · 1 hit" } else { " · $hits hits" }) }
+        if view.passed > 0 { counters.push(" · ${view.passed} passed") }
+        if std.text.str_width(title) + std.text.str_width(counters) <= room { title.push(counters) }
+    }
+    let pad = " ".repeat(room.saturating_sub(std.text.str_width(title)))
+    "  $color$mark$RESET  $bar  ${colors.sand}$count  $title$RESET$pad  ${colors.muted}$time$RESET"
+}
+
+pub fn Progress.refresh(mut view: Progress) needs { std.sys.Stdio, std.sys.Clock } {
+    if view.width == 0 || view.done == view.total { return }
+    let now = std.sys.Clock.now()
+    if view.last is .Some(last) && now - last < 100000000 { return }
+    view.last = .Some(now)
+    let frame = view.line(now, false)
+    view.write("$ERASE$frame")
+    view.visible = true
+}
+
+pub fn Progress.completed(mut view: Progress, step: Step) needs { std.sys.Stdio, std.sys.Clock } {
+    if view.width == 0 { return }
+    view.done += 1
+    let label = match step.decision {
+        .Reused => { view.reused += 1; "reused" },
+        .Joined => { view.joined += 1; "joined" },
+        .Skipped => { view.skipped += 1; "skipped" },
+        .Failed => { view.failed += 1; "failed" },
+        .Executed => {
+            if step.tests is .Some(.Some(counts)) {
+                view.passed = view.passed.saturating_add(counts.passed)
+                "${counts.passed} passed"
+            } else {
+                view.built += 1
+                "built"
+            }
+        },
+    }
+    let time = ""
+    if view.running.find_index({ item => item.id == step.action.id }) is .Some(i) {
+        let .Some(job) = view.running.try_remove(i) else { return }
+        time = "  ${elapsed(std.sys.Clock.now() - job.since)}"
+    }
+    view.last = .None
+    // The self-build consumes the regular per-action report as JSON.
+    if view.details {
+        let colors = view.colors
+        let color = match step.decision {
+            .Failed => colors.red, .Skipped => colors.muted, .Reused | .Joined => colors.rose, .Executed => colors.sand,
+        }
+        let room = view.width.saturating_sub(7 + label.len() + time.len())
+        let name = shorten(step.action.id, room)
+        let pad = " ".repeat(room.saturating_sub(std.text.str_width(name)))
+        view.clear()
+        view.write("  ${colors.rule}│$RESET  $name$pad  $color$label$RESET${colors.muted}$time$RESET\n")
+    }
+}
+
+pub fn Progress.finish(mut view: Progress) needs { std.sys.Stdio, std.sys.Clock } {
+    if view.width == 0 { return }
+    view.clear()
+    let summary = view.line(std.sys.Clock.now(), true)
+    let tests = if view.passed == 1 { "1 test passed" } else { "${view.passed} tests passed" }
+    let colors = view.colors
+    let gap = "  ${colors.muted}·$RESET  "
+    let split = if view.width < 62 { "\n     " } else { gap }
+    let cache = "${colors.rose}${view.reused}$RESET reused$gap${colors.rose}${view.joined}$RESET joined"
+    view.write("$summary\n     ${colors.sand}$tests$RESET$gap${view.built} built$split$cache\n")
+    if view.failed != 0 {
+        let failures = if view.failed == 1 { "1 failed action" } else { "${view.failed} failed actions" }
+        view.write("     ${colors.red}$failures$RESET$gap${view.skipped} skipped\n")
+    }
+}

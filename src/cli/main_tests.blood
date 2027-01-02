@@ -996,10 +996,27 @@ test "only a terminal that shows colors gets them" {
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             if !term.is_empty() { std.sys.Env.Test.set("TERM", term) }
             std.sys.Env.Test.set("NO_COLOR", no_color)
-            assert !sangulum_build.help.is_styled()
+            assert sangulum_build.terminal.palette(1).red.is_empty()
             provide { Terminal } {
-                assert (answer_help(["plan", "--help"])? ?? "").contains("\u{1b}[1mUsage\u{1b}[0m\n") == styled
+                let page = answer_help(["plan", "--help"])? ?? ""
+                assert page.contains("\u{1b}[1;31mUsage\u{1b}[0m\n") == styled
+                assert page.contains("\u{1b}") == styled
             }
+        }
+    }
+}
+
+test "help uses red headings, beige commands and warm gray descriptions at the available color depth" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        let indexed = answer_help(["--help"])? ?? ""
+        assert indexed.contains("\u{1b}[1;38;5;197mUsage") && indexed.contains("\u{1b}[1;38;5;223mverify")
+        for depth in ["truecolor", "24bit"] {
+            std.sys.Env.Test.set("COLORTERM", depth)
+            let rgb = answer_help(["--help"])? ?? ""
+            assert rgb.contains("\u{1b}[1;38;2;255;40;68mUsage")
+            assert rgb.contains("\u{1b}[1;38;2;237;220;194mverify") && rgb.contains("\u{1b}[38;2;153;148;140m")
         }
     }
 }

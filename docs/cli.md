@@ -8,7 +8,7 @@ This page describes every command. Two more pages complete the reference:
 The examples run in a checkout of this repository with the [installed](#installation) command.
 
 ```text
-Sangulum Build 0.3.0
+Sangulum Build 0.3.1
 Build and test exactly what a change affects.
 
 Usage
@@ -55,8 +55,10 @@ example. For `engine` and `lang`, only the second form does. The first one start
 shows an overview of its own commands and also decides about `--help` behind them.
 
 `-h` and `--help` only ask for help as the first or second word, where `--json` does not count. Write
-`./-h` for a file of that name. On a terminal the help has bold headings and colored names, unless
-`NO_COLOR` is set to anything but an empty text or `TERM` is `dumb` or missing.
+`./-h` for a file of that name. Terminal help and progress use red accents,
+beige highlights and warm grays. Set `COLORTERM` to `truecolor` or `24bit`
+for RGB colors. A `TERM` ending in `-direct` also enables RGB. Other terminals get indexed
+colors. A nonempty `NO_COLOR` or an unset, empty or `dumb` `TERM` disables styling.
 
 Arguments must be valid UTF-8, also those for [`engine COMMAND`](#engine) and [`lang COMMAND`](#lang).
 These two belong to other programs with options, output and exit statuses of their own. For
@@ -707,6 +709,41 @@ have execute permission. Archives are private data files without execute permiss
 The copies stay until you remove them and are outside the object budget.
 Without this option, only the report is guaranteed. To obtain an evicted
 output, verify the same inputs again with a fresh name.
+
+### Terminal progress
+
+In a terminal `sangulum verify` draws a progress bar on stderr. The
+fraction counts completed actions, including cache hits, failures and
+skipped actions. The spinner and clock update as the scheduler polls.
+When several names do not fit, the line cycles through the active actions.
+The final summary counts [reused and joined builds](reuse.md#concurrent-requests)
+separately. The test count includes fresh passes from successful test actions.
+The regular report on stdout stays in plan order.
+
+```sh
+sangulum verify compiler --project fixtures/diamond
+SANGULUM_BUILD_PROGRESS=off sangulum verify compiler --project fixtures/diamond
+```
+
+`SANGULUM_BUILD_PROGRESS` defaults to `auto`: both stdout and stderr must
+be terminals and `--json` disables the display. Set it to `off` for plain
+output. With `tty`, a terminal on stderr can show progress and individual
+action results while stdout carries JSON. `just build` uses this mode to
+check each stage's JSON report and display the results as they arrive.
+`agent` always omits progress.
+
+To reproduce the [terminal example](terminal.svg), run this command twice.
+The second run can reuse all three builds. The five tests still run. Times
+and the order of the completion lines depend on your machine.
+
+```sh
+SANGULUM_BUILD_PROGRESS=tty sangulum verify compiler --project fixtures/diamond --json > /dev/null
+```
+
+A nonempty `CI` or `NO_COLOR`, an unset, empty or `dumb` `TERM`, or a
+redirected stderr disables progress in every mode. The display uses
+`COLUMNS` or asks `stty` for the width of stderr at startup. It assumes
+72 columns if neither works, uses at most 100 and switches off below 40.
 
 ### Verify JSON
 

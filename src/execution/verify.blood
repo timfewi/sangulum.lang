@@ -70,11 +70,11 @@ priv struct Evidence {
 /// The CLI supplies the start of validation so planning time covers
 /// manifest reading, graph checks, state lookup and expansion.
 pub fn targets(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>, keep_outputs: Option<str>, start: u64,
-    subscription: str = "") -> Report
+    subscription: str = "", move display: Progress = Progress {}) -> Report
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let (actions, history) = sangulum_build.workspace.prepare_plan(project, graph, names, start)?
-    run(project, graph.manifest.targets, actions, keep_outputs, true, history, subscription)?
+    run(project, graph.manifest.targets, actions, keep_outputs, true, history, subscription, move display)?
 }
 
 /// Runs ready actions concurrently. A failed command does not end the request. Everything
@@ -83,9 +83,12 @@ pub fn targets(project: str, graph: sangulum_build.graph.Graph, names: Vec<str>,
 /// report stands.
 pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: Vec<sangulum_build.graph.Action>,
     keep_outputs: Option<str> = .None, parallel: bool = true,
-    move history: sangulum_build.workspace.History = sangulum_build.workspace.transient(), subscription: str = "") -> Report
+    move history: sangulum_build.workspace.History = sangulum_build.workspace.transient(), subscription: str = "",
+    move display: Progress = Progress {}) -> Report
     needs { sangulum_build.workspace.Handover, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
+    display.begin(actions.len())
+    defer display.clear()
     let run = sangulum_build.workspace.open(project, targets, actions, subscription)?
     let label: Option<str> = if (actions.any { action => !action.outputs.is_empty() }) { keep_outputs.clone() } else { .None }
     let outputs = run.prepare_outputs(label) catch { error => {
@@ -93,11 +96,14 @@ pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: 
         fail error
     } }
     defer sangulum_build.workspace.release_outputs(move outputs)
-    let report = perform(mut run, actions, outputs, parallel, mut history) catch { error => {
+    display.refresh()
+    let report = perform(mut run, actions, outputs, parallel, mut history, mut display) catch { error => {
+        display.clear()
         run.close() ?? ()
         fail error
     } }
     report.stats = history.stats.clone()
+    display.clear()
     run.close() catch {
         // The workspace already reported the leftover run on stderr.
         sangulum_build.Problem { code: "cleanup_failed", .. } if !report.failures().is_empty() => return report,
@@ -108,6 +114,7 @@ pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: 
         sangulum_build.workspace.save_history(mut history)
         report.stats = history.stats.clone()
     }
+    display.finish()
     report
 }
 
@@ -115,7 +122,7 @@ pub fn run(project: str, targets: Vec<sangulum_build.manifest.Target>, actions: 
 /// signal watcher. Every exit stops all outstanding Engine process groups
 /// before Run.close can touch their workspaces.
 priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_build.graph.Action>,
-    outputs: Option<sangulum_build.workspace.Outputs>, parallel: bool, mut history: sangulum_build.workspace.History) -> Report
+    outputs: Option<sangulum_build.workspace.Outputs>, parallel: bool, mut history: sangulum_build.workspace.History, mut display: Progress) -> Report
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { sangulum_build.Problem, sangulum_build.engine.Interrupted } {
     let queue = ready_queue(actions, run.analyze(actions, mut history)?)
@@ -128,18 +135,22 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
     let diagnostics: Vec<Vec<str>> = Vec.filled(actions.len(), [])
     let report = Report { steps: [], artifacts: [] }
     while report.steps.len() < actions.len() {
+        if jobs.is_empty_linear() { display.refresh() }
         let waiting: Vec<u64> = []
         while jobs.len_linear() < limit {
             let .Some(at) = next_ready(mut queue) else { break }
             let action = actions[at]
             if queue.blocked[at] {
-                steps[at] = .Some(Step { action: action.clone(), decision: .Skipped, reason: "need_failed", exit_code: .None, tests: .None })
+                let step = Step { action: action.clone(), decision: .Skipped, reason: "need_failed", exit_code: .None, tests: .None }
+                display.completed(step)
+                steps[at] = .Some(step)
                 finish_action(mut queue, at, false)
                 continue
             }
             let words = command(run.toolset(action.target)?.rule, action)
             match run.dispatch(at, action, words, completed, outputs, mut jobs, !queue.ready.is_empty())? {
                 .Started => {
+                    display.started(action.id)
                     history.stats.commands += 1
                     history.stats.peak_commands = std.num.max(history.stats.peak_commands, jobs.len_linear())
                     if action.kind == .Build { history.stats.build_misses += 1 }
@@ -159,6 +170,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                     if !action.outputs.is_empty() {
                         completed.insert(action.id.clone(), Artifact { path: action.outputs[0].clone(), sha256: hash.clone() })
                     }
+                    display.completed(step)
                     steps[at] = .Some(step)
                     finish_action(mut queue, at, true)
                 },
@@ -167,6 +179,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
         // A contended key must not hide an unrelated ready command.
         // Retry each key at most once per poll.
         for at in waiting { retry_action(mut queue, at) }
+        display.refresh()
         let index: u64 = 0
         while index < jobs.len_linear() {
             let at = jobs[index].at
@@ -184,6 +197,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
                 completed.insert(action.id.clone(), Artifact { path: action.outputs[0].clone(), sha256: digest(bytes) })
             }
             finish_action(mut queue, at, step.decision == .Executed)
+            display.completed(step)
             steps[at] = .Some(step)
             let .Some(job) = jobs.try_remove(index) else { fail sangulum_build.incremental.invalid_plan() }
             job.stop()
@@ -193,6 +207,7 @@ priv fn perform(mut run: sangulum_build.workspace.Run, actions: Vec<sangulum_bui
         while report.steps.len() < actions.len() {
             let at = report.steps.len()
             let .Some(step) = steps[at].take() else { break }
+            if !diagnostics[at].is_empty() { display.clear() }
             for line in diagnostics[at] { std.sys.Stdio.eprintln(line) }
             diagnostics[at].clear()
             report.steps.push(step)

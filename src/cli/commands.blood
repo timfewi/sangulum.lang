@@ -73,14 +73,13 @@ priv fn program() -> sangulum_build.help.Program {
 /// The answer to a call for the version or for help. `.None` if `args` ask for neither. The tools explain themselves.
 priv fn answer_help(args: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Stdio } fails { Problem } {
     if args.len() == 1 && args[0] is "-V" | "--version" { return .Some("sangulum ${sangulum_build.help.VERSION}") }
-    let is_styled = sangulum_build.help.is_styled()
     let text = match sangulum_build.help.topic(args) {
         .Nothing => return .None,
-        .AllCommands => sangulum_build.help.overview(program(), is_styled),
+        .AllCommands => sangulum_build.help.overview(program()),
         .One(name) => {
             if name is "engine" | "lang" && tool_call(args).is_some() { return .None }
             let command = program().find(name) ?? fail problem("usage", sangulum_build.help.unknown_command("sangulum", name))
-            sangulum_build.help.explain(program(), command, is_styled)
+            sangulum_build.help.explain(program(), command)
         },
     }
     .Some(text.trim_end())

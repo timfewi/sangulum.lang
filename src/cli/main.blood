@@ -197,7 +197,8 @@ priv fn verify(request: Request) -> Answer
     let start = std.sys.Clock.now()
     let (graph, goal) = read_goal(request)?
     let report = if goal.names.is_empty() { sangulum_build.verify.Report { steps: [], artifacts: [] } } else {
-        sangulum_build.verify.targets(request.project, graph, goal.names, request.keep_outputs, start)?
+        let display = sangulum_build.verify.progress(request.json, start)
+        sangulum_build.verify.targets(request.project, graph, goal.names, request.keep_outputs, start, "", move display)?
     }
     let lines = goal.lines()
     lines.append_move(report.describe())

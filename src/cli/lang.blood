@@ -118,13 +118,12 @@ priv fn execute(args: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Env, std.sys.F
 
 priv fn answer(args: Vec<str>) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { sangulum_build.Problem } {
     if args.len() == 1 && args[0] is "-V" | "--version" { return Answer { output: "sangulum-lang ${sangulum_build.help.VERSION}\n" } }
-    let is_styled = sangulum_build.help.is_styled()
     match sangulum_build.help.topic(args, true) {
         .Nothing => run(args)?,
-        .AllCommands => Answer { output: sangulum_build.help.overview(program(), is_styled) },
+        .AllCommands => Answer { output: sangulum_build.help.overview(program()) },
         .One(name) => {
             let command = program().find(name) ?? fail unknown_command(name)
-            Answer { output: sangulum_build.help.explain(program(), command, is_styled) }
+            Answer { output: sangulum_build.help.explain(program(), command) }
         },
     }
 }

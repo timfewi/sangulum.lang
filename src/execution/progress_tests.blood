@@ -1,0 +1,101 @@
+namespace sangulum_build.verify
+
+test "progress is opt-in for captured reports and never draws into a pipe or a CI log" {
+    provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        for mode in ["auto", "tty", "off"] {
+            std.sys.Env.Test.set("SANGULUM_BUILD_PROGRESS", mode)
+            for json in [true, false] {
+                for tty in [false, true] {
+                    std.sys.Stdio.Capture.set_tty(tty)
+                    let display = progress(json, 0)
+                    display.begin(2)
+                    display.clear()
+                    let expected = tty && (mode == "tty" || mode == "auto" && !json)
+                    assert std.sys.Stdio.Capture.stderr_text()?.contains("◆ sangulum") == expected
+                    std.sys.Stdio.Capture.clear_stderr()
+                }
+            }
+        }
+        std.sys.Env.Test.set("SANGULUM_BUILD_PROGRESS", "tty")
+        for (name, value) in [("CI", "true"), ("NO_COLOR", "1"), ("COLUMNS", "39"), ("TERM", "dumb")] {
+            std.sys.Env.Test.set(name, value)
+            let display = progress(false, 0)
+            display.begin(2)
+            display.clear()
+            std.sys.Env.Test.set(name, "")
+        }
+        assert std.sys.Stdio.Capture.stderr_text()? == "" && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "the live line follows parallel actions and the summary counts fresh tests and both kinds of reuse" {
+    provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Env.Test.set("TERM", "xterm")
+        std.sys.Env.Test.set("COLUMNS", "94")
+        std.sys.Env.Test.set("COLORTERM", "truecolor")
+        std.sys.Env.Test.set("SANGULUM_BUILD_PROGRESS", "tty")
+        let display = progress(true, std.sys.Clock.now())
+        display.begin(4)
+        display.started("app:test")
+        display.started("lib:build")
+        display.refresh()
+        let first = std.sys.Stdio.Capture.stderr_text()?
+        assert first.contains("0/4  2 active  app:test · lib:build")
+        std.sys.Clock.Test.advance(std.time.millis(80))
+        display.refresh()
+        assert std.sys.Stdio.Capture.stderr_text()? == first
+        std.sys.Clock.Test.advance(std.time.millis(1170))
+        display.refresh()
+        let action = sangulum_build.graph.Action { id: "lib:build", target: "lib", kind: .Build, needs: [], inputs: [], outputs: [], command: [] }
+        let step = Step { action, decision: .Executed, reason: "not_indexed", exit_code: .Some(0), tests: .None }
+        display.completed(step)
+        step.action.id = "base:build"
+        step.decision = .Reused
+        display.completed(step)
+        step.action.id = "tools:build"
+        step.decision = .Joined
+        display.completed(step)
+        display.refresh()
+        step.action.id = "app:test"
+        step.action.kind = .Test
+        step.decision = .Executed
+        step.tests = .Some(.Some(Counters { executed: 17, passed: 17, failed: 0, cached: 0 }))
+        display.completed(step)
+        display.finish()
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert text.contains("\u{1b}[1;38;2;255;40;68m━") && text.contains("\u{1b}[38;2;91;87;81m─")
+        assert text.contains("\u{1b}[1;38;2;255;138;152mreused") && text.contains("\u{1b}[1;38;2;237;220;194m17 tests passed")
+        for part in ["1.2s", "3/4  app:test", "4/4  Verified", "17 tests passed", "1 built", "reused", "joined"] {
+            assert text.contains(part)
+        }
+        assert text.ends_with("joined\n") && std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "narrow progress shortens long names and never marks failed or skipped work as verified" {
+    provide { std.sys.Env.Test, std.sys.Process.Test, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Env.Test.set("TERM", "xterm")
+        std.sys.Env.Test.set("COLUMNS", "40")
+        let display = progress(false, std.sys.Clock.now())
+        display.begin(2)
+        let name = "a".repeat(64)
+        display.started("$name:test")
+        display.refresh()
+        display.clear()
+        std.sys.Stdio.eprintln("failed diagnostic")
+        let action = sangulum_build.graph.Action { id: "$name:test", target: name, kind: .Test, needs: [], inputs: [], outputs: [], command: [] }
+        let step = Step { action, decision: .Failed, reason: "command_failed", exit_code: .Some(1), tests: .Some(.None) }
+        display.completed(step)
+        step.action.id = "app:build"
+        step.decision = .Skipped
+        display.completed(step)
+        display.finish()
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert text.contains("…") && !text.contains("a".repeat(24))
+        assert text.contains("\r\u{1b}[2Kfailed diagnostic\n") && text.contains("2/2  Failed")
+        assert text.contains("1 failed action") && text.contains("1 skipped") && !text.contains("Verified")
+    }
+}

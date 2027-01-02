@@ -1,3 +1,4 @@
 source "help.blood"
 source "lang.blood"
 test "lang_tests.blood"
+source "terminal.blood"
